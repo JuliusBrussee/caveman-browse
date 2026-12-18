@@ -26,6 +26,7 @@ for (const [id, result] of [
   ["dashboard-count", "There are 12 matching rows."],
   ["dashboard-count", "ANSWER: 12\nANSWER: 13"],
   ["dashboard-lookup", "ANSWER: Customer 173 | EUR 1930.00"],
+  ["dashboard-lookup", "ANSWER: Customer 173 | €193.00"],
   ["dashboard-lookup", "ANSWER: Customer 1730 | EUR 193.00"],
   ["checkout-fill", "ANSWER: Saved agent@example.com pro failed"],
 ]) {

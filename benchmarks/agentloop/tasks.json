@@ -2,13 +2,13 @@
   {
     "id": "dashboard-lookup",
     "fixture": "order_dashboard.html",
-    "prompt": "Open {URL} with your browser tools. Find order ORD-0173 in the orders table and report its customer and amount. End your reply with a line of the form: ANSWER: <customer> | <amount>",
+    "prompt": "Open {URL} with your browser tools. Find order ORD-0173 in the orders table and copy its customer and amount exactly as displayed, including currency code and decimal places. End your reply with a line of the form: ANSWER: <customer> | <amount>",
     "expectedAnswer": "Customer 173 | EUR 193.00"
   },
   {
     "id": "dashboard-count",
     "fixture": "order_dashboard.html",
-    "prompt": "Open {URL} with your browser tools. Count how many orders in the table have status 'manual review'. End your reply with a line of the form: ANSWER: <number>",
+    "prompt": "Open {URL} with your browser tools. Count how many orders in the table have status 'manual review'. End your reply with a line of the form: ANSWER: <integer in digits>",
     "expectedAnswer": "12"
   },
   {
