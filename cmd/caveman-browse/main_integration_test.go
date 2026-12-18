@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -22,6 +23,58 @@ import (
 
 const directHelperArgsEnv = "CAVEMAN_BROWSE_DIRECT_HELPER_ARGS"
 
+// The CLI detaches Chrome, so even the process that requested shutdown
+// cannot wait for it. Run the real browser through a test-only parent that
+// observes process exit, including when the launching CLI has already exited.
+const (
+	realChromeEnv  = "CAVEMAN_BROWSE_TEST_REAL_CHROME"
+	chromeExitFile = "chrome.exited"
+)
+
+func TestMain(m *testing.M) {
+	chrome := os.Getenv(realChromeEnv)
+	if chrome == "" || os.Getenv("CAVEMAN_BROWSE_CHROME") != os.Args[0] {
+		os.Exit(m.Run())
+	}
+	cmd := exec.Command(chrome, os.Args[1:]...)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("CAVEMAN_HOME"), chromeExitFile), nil, 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func monitorChrome(t *testing.T) {
+	t.Helper()
+	t.Setenv(realChromeEnv, os.Getenv("CAVEMAN_BROWSE_CHROME"))
+	t.Setenv("CAVEMAN_BROWSE_CHROME", os.Args[0])
+}
+
+func directTestHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	// CDP can disconnect while Chrome is still writing its profile. Register
+	// before browser shutdown cleanup so this runs after it and before TempDir.
+	t.Cleanup(func() {
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			_, err := os.Stat(filepath.Join(home, chromeExitFile))
+			if err == nil {
+				return
+			}
+			if !os.IsNotExist(err) || time.Now().After(deadline) {
+				t.Fatalf("waiting for Chrome to exit cleanly before profile removal: %v", err)
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	})
+	return home
+}
+
 func TestDirectCLIHelper(t *testing.T) {
 	raw := os.Getenv(directHelperArgsEnv)
 	if raw == "" {
@@ -32,6 +85,7 @@ func TestDirectCLIHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
+	monitorChrome(t)
 	runDirect(slog.New(slog.NewTextHandler(os.Stderr, nil)), args)
 	os.Exit(0)
 }
@@ -42,7 +96,7 @@ func TestDirectCommandsPersistChromeAcrossProcesses(t *testing.T) {
 		t.Skip("CAVEMAN_BROWSE_CHROME is required")
 	}
 	port := freePort(t)
-	home := t.TempDir()
+	home := directTestHome(t)
 	baseEnv := append(os.Environ(),
 		"CAVEMAN_HOME="+home,
 		"CAVEMAN_BROWSE_CHROME="+chrome,
@@ -114,7 +168,7 @@ func TestFailedFirstSnapshotClosesNewOwnedChrome(t *testing.T) {
 		t.Skip("CAVEMAN_BROWSE_CHROME is required")
 	}
 	port := freePort(t)
-	home := t.TempDir()
+	home := directTestHome(t)
 	baseEnv := append(os.Environ(),
 		"CAVEMAN_HOME="+home,
 		"CAVEMAN_BROWSE_CHROME="+chrome,
@@ -143,10 +197,13 @@ func TestCloseNeverShutsExternalCDPEndpoint(t *testing.T) {
 		t.Skip("CAVEMAN_BROWSE_CHROME is required")
 	}
 	port := freePort(t)
-	home := t.TempDir()
+	home := directTestHome(t)
 	t.Setenv("CAVEMAN_HOME", home)
 	t.Setenv("CAVEMAN_BROWSE_CHROME", chrome)
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	// Keep CLI helpers separate from the process that launches the external fixture.
+	helperEnv := os.Environ()
+	monitorChrome(t)
 	_ = launchDirectChrome(logger, port)
 	endpoint := "http://127.0.0.1:" + strconv.Itoa(port)
 	deadline := time.Now().Add(5 * time.Second)
@@ -165,10 +222,7 @@ func TestCloseNeverShutsExternalCDPEndpoint(t *testing.T) {
 		defer cancel()
 		_ = driver.Shutdown(ctx)
 	})
-	baseEnv := append(os.Environ(),
-		"CAVEMAN_HOME="+home,
-		"CAVEMAN_BROWSE_CDP="+endpoint,
-	)
+	baseEnv := append(helperEnv, "CAVEMAN_BROWSE_CDP="+endpoint)
 	pageURL := "data:text/html," + url.PathEscape(`<main><button>External</button></main>`)
 	if output, err := runDirectHelper(baseEnv, []string{"snapshot", pageURL, "External"}); err != nil {
 		t.Fatalf("external snapshot: %v\n%s", err, output)
