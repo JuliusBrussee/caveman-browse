@@ -8,6 +8,7 @@
 // Usage:
 //   CAVEMAN_BROWSE_CHROME=<chrome> node runner.mjs [--arms browse,playwright,cdm] [--tasks id,id] [--model sonnet]
 import { spawn } from "node:child_process";
+import { gradeAnswer } from "./grade.mjs";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -91,9 +92,9 @@ for (const task of tasks) {
       child.stdout.on("data", (chunk) => (stdout += chunk));
       child.stderr.on("data", (chunk) => (stderr += chunk));
       const killer = setTimeout(() => child.kill("SIGKILL"), 420_000);
-      child.on("close", () => {
+      child.on("close", (code, signal) => {
         clearTimeout(killer);
-        done({ stdout, stderr });
+        done({ stdout, stderr, code, signal });
       });
     });
     const wallSeconds = (Date.now() - started) / 1000;
@@ -101,7 +102,7 @@ for (const task of tasks) {
     let record = { task: task.id, arm: armName, model, wallSeconds: Number(wallSeconds.toFixed(1)) };
     try {
       const payload = JSON.parse(run.stdout);
-      const passed = task.expect.every((needle) => (payload.result ?? "").includes(needle));
+      const { passed, answer } = gradeAnswer(task, payload, run);
       record = {
         ...record,
         passed,
@@ -109,7 +110,7 @@ for (const task of tasks) {
         turns: payload.num_turns,
         usage: payload.usage,
         costUSD: payload.total_cost_usd,
-        answer: (payload.result ?? "").split("\n").filter((line) => line.includes("ANSWER:")).pop() ?? null,
+        answer,
         resultTail: (payload.result ?? "").slice(-400),
       };
     } catch {
