@@ -191,6 +191,101 @@ func TestFailedFirstSnapshotClosesNewOwnedChrome(t *testing.T) {
 	}
 }
 
+func chromeHealthy(endpoint string) bool { return browserWebSocket(endpoint) != "" }
+
+func TestCloseOwnedChromeAfterTabCloses(t *testing.T) {
+	if os.Getenv("CAVEMAN_BROWSE_CHROME") == "" {
+		t.Skip("CAVEMAN_BROWSE_CHROME is required")
+	}
+	port := freePort(t)
+	home := directTestHome(t)
+	endpoint := "http://127.0.0.1:" + strconv.Itoa(port)
+	env := append(os.Environ(), "CAVEMAN_HOME="+home, "CAVEMAN_BROWSE_PORT="+strconv.Itoa(port), "CAVEMAN_BROWSE_CDP=")
+	t.Cleanup(func() {
+		if chromeHealthy(endpoint) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if driver, err := browse.NewCDPDriver(ctx, browse.CDPOptions{Endpoint: endpoint}); err == nil {
+				_ = driver.Shutdown(ctx)
+				_ = driver.Close()
+			}
+		}
+	})
+	page := "data:text/html," + url.PathEscape("<main><button>Save</button></main>")
+	if out, err := runDirectHelper(env, []string{"snapshot", page, "Save"}); err != nil {
+		t.Fatalf("snapshot: %v\n%s", err, out)
+	}
+	path := filepath.Join(home, "browse-session.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state directState
+	if err := json.Unmarshal(data, &state); err != nil || !state.Owned || state.Endpoint != endpoint || state.TargetID == "" {
+		t.Fatal("expected a saved tab on the owned browser")
+	}
+	// A snapshot over legacy state can retain ownership while its tab exists.
+	state.BrowserWS = ""
+	legacy, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runDirectHelper(env, []string{"snapshot", page, "Save"}); err != nil {
+		t.Fatalf("snapshot with legacy state: %v", err)
+	}
+	data, err = os.ReadFile(path)
+	if err != nil || json.Unmarshal(data, &state) != nil || !state.Owned || state.BrowserWS == "" {
+		t.Fatal("snapshot did not upgrade the owned browser identity")
+	}
+	// Simulate an older browser using this same port. The live browser must
+	// survive even though the saved tab ID is still valid.
+	state.BrowserWS += "-old"
+	stale, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, stale, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runDirectHelper(env, []string{"close"}); err != nil || !chromeHealthy(endpoint) {
+		t.Fatalf("close with stale identity: %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("stale state still present: %v", err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The initial blank tab keeps Chrome alive after the snapshot tab exits.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tab, err := browse.NewCDPDriver(ctx, browse.CDPOptions{Endpoint: endpoint, TargetID: state.TargetID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tab.Close(); err != nil || !chromeHealthy(endpoint) {
+		t.Fatalf("expected the browser to outlive its tab: %v", err)
+	}
+	// A later shell may have a different CDP override.
+	env = append(env, "CAVEMAN_BROWSE_CDP=http://127.0.0.1:1")
+	if out, err := runDirectHelper(env, []string{"close"}); err != nil {
+		t.Fatalf("close after tab exit: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("session state still present: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for chromeHealthy(endpoint) && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if chromeHealthy(endpoint) {
+		t.Fatal("close left the owned browser running")
+	}
+}
+
 func TestCloseNeverShutsExternalCDPEndpoint(t *testing.T) {
 	chrome := os.Getenv("CAVEMAN_BROWSE_CHROME")
 	if chrome == "" {

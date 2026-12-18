@@ -33,10 +33,11 @@ func TestSaveDirectStateIsPrivateAndComplete(t *testing.T) {
 	t.Setenv("CAVEMAN_HOME", home)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	want := directState{
-		Endpoint: "http://127.0.0.1:9444",
-		TargetID: "target-1",
-		Targets:  map[string]browse.Target{"ua": {BackendDOMNodeID: 10}},
-		Owned:    true,
+		Endpoint:  "http://127.0.0.1:9444",
+		BrowserWS: "ws://127.0.0.1:9444/devtools/browser/original",
+		TargetID:  "target-1",
+		Targets:   map[string]browse.Target{"ua": {BackendDOMNodeID: 10}},
+		Owned:     true,
 	}
 	saveDirectState(logger, want)
 	info, err := os.Stat(statePath())
@@ -57,7 +58,10 @@ func TestSaveDirectStateIsPrivateAndComplete(t *testing.T) {
 	if got.Endpoint != want.Endpoint || got.TargetID != want.TargetID || got.Targets["ua"].BackendDOMNodeID != 10 || !got.Owned {
 		t.Fatalf("state drifted: %+v", got)
 	}
-	if !directStateOwnsEndpoint(want.Endpoint) {
+	if directStateOwnsEndpoint(want.Endpoint, "ws://127.0.0.1:9444/devtools/browser/replacement") {
+		t.Fatal("ownership transferred to another browser on the same port")
+	}
+	if !directStateOwnsEndpoint(want.Endpoint, want.BrowserWS) {
 		t.Fatal("owned endpoint was not recognized from private state")
 	}
 }

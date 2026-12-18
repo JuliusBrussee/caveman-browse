@@ -80,10 +80,11 @@ func openRecoveryStore() (*ccr.Store, error) {
 }
 
 type directState struct {
-	Endpoint string                   `json:"endpoint"`
-	TargetID string                   `json:"target_id"`
-	Targets  map[string]browse.Target `json:"targets"`
-	Owned    bool                     `json:"owned"`
+	Endpoint  string                   `json:"endpoint"`
+	BrowserWS string                   `json:"browser_ws,omitempty"`
+	TargetID  string                   `json:"target_id"`
+	Targets   map[string]browse.Target `json:"targets"`
+	Owned     bool                     `json:"owned"`
 }
 
 func runDirect(logger *slog.Logger, args []string) {
@@ -97,7 +98,7 @@ func runDirect(logger *slog.Logger, args []string) {
 	switch args[0] {
 	case "snapshot":
 		rest, interactive := popInteractive(args[1:])
-		session, driver, endpoint, owned, started := directBrowserSession(logger, eng, "")
+		session, driver, state, started := directBrowserSession(logger, eng, "")
 		url := ""
 		if len(rest) > 0 {
 			url = rest[0]
@@ -108,7 +109,9 @@ func runDirect(logger *slog.Logger, args []string) {
 		}
 		res := callTool(session, browse.ToolSnapshot, map[string]any{"url": url, "query": query, "interactive": interactive})
 		if !res.IsError {
-			saveDirectState(logger, directState{Endpoint: endpoint, TargetID: driver.TargetID(), Targets: session.TargetsSnapshot(), Owned: owned})
+			state.TargetID = driver.TargetID()
+			state.Targets = session.TargetsSnapshot()
+			saveDirectState(logger, state)
 		} else if started {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			if err := driver.Shutdown(ctx); err != nil && !errors.Is(err, context.Canceled) {
@@ -123,7 +126,7 @@ func runDirect(logger *slog.Logger, args []string) {
 			os.Exit(2)
 		}
 		state := loadDirectState(logger)
-		session, _, _, _, _ := directBrowserSession(logger, eng, state.TargetID)
+		session, _, _, _ := directBrowserSession(logger, eng, state.TargetID)
 		session.LoadTargets(state.Targets)
 		payload := map[string]any{"uid": args[1], "action": args[2]}
 		if len(args) > 3 {
@@ -138,7 +141,7 @@ func runDirect(logger *slog.Logger, args []string) {
 			os.Exit(2)
 		}
 		state := loadDirectState(logger)
-		session, _, _, _, _ := directBrowserSession(logger, eng, state.TargetID)
+		session, _, _, _ := directBrowserSession(logger, eng, state.TargetID)
 		writeDirectResult(callTool(session, browse.ToolEval, map[string]any{"expression": strings.Join(args[1:], " ")}))
 	case "recover":
 		if len(args) < 2 {
@@ -152,7 +155,7 @@ func runDirect(logger *slog.Logger, args []string) {
 			writeDirectResult(callTool(session, browse.ToolRecover, map[string]any{"recovery_handle": args[1]}))
 		}
 	case "close":
-		closeDirectBrowser(logger, eng)
+		closeDirectBrowser(logger)
 	default:
 		logger.Error("unknown caveman-browse command", "command", args[0])
 		os.Exit(2)
@@ -199,8 +202,12 @@ func writeDirectResult(res mcp.ToolResult) {
 	}
 }
 
-func directBrowserSession(logger *slog.Logger, eng *engine.Engine, targetID string) (*browse.Session, *browse.CDPDriver, string, bool, bool) {
-	endpoint, owned, started := directEndpoint(logger)
+func directBrowserSession(logger *slog.Logger, eng *engine.Engine, targetID string) (*browse.Session, *browse.CDPDriver, directState, bool) {
+	state, started := directEndpoint(logger)
+	endpoint := state.Endpoint
+	if state.BrowserWS != "" {
+		endpoint = state.BrowserWS
+	}
 	driver, err := browse.NewCDPDriver(context.Background(), browse.CDPOptions{
 		Endpoint:    endpoint,
 		BrowserPath: os.Getenv("CAVEMAN_BROWSE_CHROME"),
@@ -211,12 +218,12 @@ func directBrowserSession(logger *slog.Logger, eng *engine.Engine, targetID stri
 		logger.Error("open browser driver", "err", err)
 		os.Exit(1)
 	}
-	return browse.NewSession(eng, driver, logger), driver, endpoint, owned, started
+	return browse.NewSession(eng, driver, logger), driver, state, started
 }
 
-func directEndpoint(logger *slog.Logger) (string, bool, bool) {
+func directEndpoint(logger *slog.Logger) (directState, bool) {
 	if endpoint := os.Getenv("CAVEMAN_BROWSE_CDP"); endpoint != "" {
-		return endpoint, false, false
+		return directState{Endpoint: endpoint}, false
 	}
 	port := 9333
 	if raw := os.Getenv("CAVEMAN_BROWSE_PORT"); raw != "" {
@@ -228,14 +235,14 @@ func directEndpoint(logger *slog.Logger) (string, bool, bool) {
 		port = parsed
 	}
 	endpoint := "http://127.0.0.1:" + strconv.Itoa(port)
-	if chromeHealthy(endpoint) {
-		return endpoint, directStateOwnsEndpoint(endpoint), false
+	if ws := browserWebSocket(endpoint); ws != "" {
+		return directState{Endpoint: endpoint, BrowserWS: ws, Owned: directStateOwnsEndpoint(endpoint, ws)}, false
 	}
 	pid := launchDirectChrome(logger, port)
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		if chromeHealthy(endpoint) {
-			return endpoint, true, true
+		if ws := browserWebSocket(endpoint); ws != "" {
+			return directState{Endpoint: endpoint, BrowserWS: ws, Owned: true}, true
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -244,35 +251,57 @@ func directEndpoint(logger *slog.Logger) (string, bool, bool) {
 	}
 	logger.Error("browser did not become ready", "endpoint", endpoint)
 	os.Exit(1)
-	return endpoint, false, false
+	return directState{Endpoint: endpoint}, false
 }
 
-func directStateOwnsEndpoint(endpoint string) bool {
+func directStateOwnsEndpoint(endpoint, ws string) bool {
 	b, err := os.ReadFile(statePath())
 	if err != nil {
 		return false
 	}
 	var state directState
-	return json.Unmarshal(b, &state) == nil && state.Owned && state.Endpoint == endpoint
+	if json.Unmarshal(b, &state) != nil || !state.Owned || state.Endpoint != endpoint || ws == "" {
+		return false
+	}
+	if state.BrowserWS != "" {
+		return state.BrowserWS == ws
+	}
+	// Upgrade legacy state only if its tab is still on this browser.
+	var tabs []struct{ ID string }
+	if state.TargetID != "" && chromeJSON(endpoint+"/json/list", &tabs) {
+		for _, tab := range tabs {
+			if tab.ID == state.TargetID {
+				return true
+			}
+		}
+	}
+	return false
 }
 
-func chromeHealthy(endpoint string) bool {
+func chromeJSON(url string, dest any) bool {
 	client := http.Client{Timeout: 500 * time.Millisecond}
-	resp, err := client.Get(strings.TrimRight(endpoint, "/") + "/json/version")
+	resp, err := client.Get(url)
 	if err != nil {
 		return false
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return false
-	}
+	return resp.StatusCode == http.StatusOK && json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(dest) == nil
+}
+
+// A port can outlive a browser. Pin owned sessions to the browser-specific
+// WebSocket advertised by Chrome on that same loopback endpoint.
+func browserWebSocket(endpoint string) string {
 	var version struct {
 		WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&version); err != nil {
-		return false
+	if !chromeJSON(endpoint+"/json/version", &version) {
+		return ""
 	}
-	return strings.HasPrefix(version.WebSocketDebuggerURL, "ws://") || strings.HasPrefix(version.WebSocketDebuggerURL, "wss://")
+	prefix := "ws://" + strings.TrimPrefix(endpoint, "http://") + "/devtools/browser/"
+	if id, ok := strings.CutPrefix(version.WebSocketDebuggerURL, prefix); ok && id != "" {
+		return version.WebSocketDebuggerURL
+	}
+	return ""
 }
 
 func launchDirectChrome(logger *slog.Logger, port int) int {
@@ -327,22 +356,34 @@ func launchDirectChrome(logger *slog.Logger, port int) int {
 	return pid
 }
 
-func closeDirectBrowser(logger *slog.Logger, eng *engine.Engine) {
+func closeDirectBrowser(logger *slog.Logger) {
 	state := loadDirectState(logger)
 	if !state.Owned {
 		_ = os.Remove(statePath())
 		writeDirectResult(mcp.ToolText(map[string]any{"ok": true, "note": "external CDP browser left running; local state removed"}))
 		return
 	}
-	if !chromeHealthy(state.Endpoint) {
+	ws := browserWebSocket(state.Endpoint)
+	if ws == "" || (state.BrowserWS != "" && state.BrowserWS != ws) {
 		_ = os.Remove(statePath())
 		writeDirectResult(mcp.ToolText(map[string]any{"ok": true, "note": "browser already closed; stale state removed"}))
 		return
 	}
-	_, driver, _, _, _ := directBrowserSession(logger, eng, state.TargetID)
+	// A saved tab may have closed. Only older state without a browser
+	// identity still needs its tab to establish ownership.
+	opts := browse.CDPOptions{Endpoint: ws}
+	if state.BrowserWS == "" {
+		opts.TargetID = state.TargetID
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	err := driver.Shutdown(ctx)
+	driver, err := browse.NewCDPDriver(ctx, opts)
+	if err != nil {
+		logger.Error("open owned browser for shutdown", "err", err)
+		os.Exit(1)
+	}
+	defer driver.Close()
+	err = driver.Shutdown(ctx)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		logger.Error("close browser", "err", err)
 		os.Exit(1)
