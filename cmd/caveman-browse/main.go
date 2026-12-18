@@ -218,6 +218,9 @@ func directBrowserSession(logger *slog.Logger, eng *engine.Engine, targetID stri
 		logger.Error("open browser driver", "err", err)
 		os.Exit(1)
 	}
+	if !started && state.BrowserWS != "" {
+		state.Owned = directStateOwnsEndpoint(state.Endpoint, state.BrowserWS, driver.HasTarget)
+	}
 	return browse.NewSession(eng, driver, logger), driver, state, started
 }
 
@@ -236,7 +239,7 @@ func directEndpoint(logger *slog.Logger) (directState, bool) {
 	}
 	endpoint := "http://127.0.0.1:" + strconv.Itoa(port)
 	if ws := browserWebSocket(endpoint); ws != "" {
-		return directState{Endpoint: endpoint, BrowserWS: ws, Owned: directStateOwnsEndpoint(endpoint, ws)}, false
+		return directState{Endpoint: endpoint, BrowserWS: ws}, false
 	}
 	pid := launchDirectChrome(logger, port)
 	deadline := time.Now().Add(10 * time.Second)
@@ -254,7 +257,7 @@ func directEndpoint(logger *slog.Logger) (directState, bool) {
 	return directState{Endpoint: endpoint}, false
 }
 
-func directStateOwnsEndpoint(endpoint, ws string) bool {
+func directStateOwnsEndpoint(endpoint, ws string, hasTarget func(string) bool) bool {
 	b, err := os.ReadFile(statePath())
 	if err != nil {
 		return false
@@ -267,34 +270,25 @@ func directStateOwnsEndpoint(endpoint, ws string) bool {
 		return state.BrowserWS == ws
 	}
 	// Upgrade legacy state only if its tab is still on this browser.
-	var tabs []struct{ ID string }
-	if state.TargetID != "" && chromeJSON(endpoint+"/json/list", &tabs) {
-		for _, tab := range tabs {
-			if tab.ID == state.TargetID {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func chromeJSON(url string, dest any) bool {
-	client := http.Client{Timeout: 500 * time.Millisecond}
-	resp, err := client.Get(url)
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-	return resp.StatusCode == http.StatusOK && json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(dest) == nil
+	return state.TargetID != "" && hasTarget(state.TargetID)
 }
 
 // A port can outlive a browser. Pin owned sessions to the browser-specific
 // WebSocket advertised by Chrome on that same loopback endpoint.
 func browserWebSocket(endpoint string) string {
+	client := http.Client{Timeout: 500 * time.Millisecond}
+	resp, err := client.Get(endpoint + "/json/version")
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
 	var version struct {
 		WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
 	}
-	if !chromeJSON(endpoint+"/json/version", &version) {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&version); err != nil {
 		return ""
 	}
 	prefix := "ws://" + strings.TrimPrefix(endpoint, "http://") + "/devtools/browser/"

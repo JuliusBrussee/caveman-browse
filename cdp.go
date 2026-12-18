@@ -111,6 +111,16 @@ func (d *CDPDriver) TargetID() string {
 	return string(c.Target.TargetID)
 }
 
+// HasTarget checks one saved tab on the attached browser without listing
+// every tab and its full URL.
+func (d *CDPDriver) HasTarget(id string) bool {
+	ctx, cancel := context.WithTimeout(d.ctx, 5*time.Second)
+	defer cancel()
+	browser := chromedp.FromContext(ctx).Browser
+	info, err := cdptarget.GetTargetInfo().WithTargetID(cdptarget.ID(id)).Do(cdp.WithExecutor(ctx, browser))
+	return err == nil && info != nil && string(info.TargetID) == id
+}
+
 func (d *CDPDriver) requestContext(parent context.Context) (context.Context, context.CancelFunc) {
 	if parent == nil {
 		parent = context.Background()

@@ -58,10 +58,14 @@ func TestSaveDirectStateIsPrivateAndComplete(t *testing.T) {
 	if got.Endpoint != want.Endpoint || got.TargetID != want.TargetID || got.Targets["ua"].BackendDOMNodeID != 10 || !got.Owned {
 		t.Fatalf("state drifted: %+v", got)
 	}
-	if directStateOwnsEndpoint(want.Endpoint, "ws://127.0.0.1:9444/devtools/browser/replacement") {
+	unexpectedLookup := func(string) bool {
+		t.Fatal("a saved browser identity should not require a live tab")
+		return false
+	}
+	if directStateOwnsEndpoint(want.Endpoint, "ws://127.0.0.1:9444/devtools/browser/replacement", unexpectedLookup) {
 		t.Fatal("ownership transferred to another browser on the same port")
 	}
-	if !directStateOwnsEndpoint(want.Endpoint, want.BrowserWS) {
+	if !directStateOwnsEndpoint(want.Endpoint, want.BrowserWS, unexpectedLookup) {
 		t.Fatal("owned endpoint was not recognized from private state")
 	}
 }

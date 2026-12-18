@@ -211,7 +211,8 @@ func TestCloseOwnedChromeAfterTabCloses(t *testing.T) {
 			}
 		}
 	})
-	page := "data:text/html," + url.PathEscape("<main><button>Save</button></main>")
+	// A legacy tab's data URL can exceed the discovery document size.
+	page := "data:text/html," + url.PathEscape("<main><button>Save</button></main><!--"+strings.Repeat("x", 72<<10)+"-->")
 	if out, err := runDirectHelper(env, []string{"snapshot", page, "Save"}); err != nil {
 		t.Fatalf("snapshot: %v\n%s", err, out)
 	}
