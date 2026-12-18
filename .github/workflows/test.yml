@@ -21,13 +21,16 @@ jobs:
 
   integration:
     runs-on: ubuntu-latest
+    env:
+      # Ubuntu's AppArmor profile grants user namespaces to the packaged Chrome binary.
+      CAVEMAN_BROWSE_CHROME: /opt/google/chrome/chrome
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - uses: browser-actions/setup-chrome@v1
-        id: chrome
+      - name: Check system Chrome
+        run: |
+          test -x "$CAVEMAN_BROWSE_CHROME"
+          "$CAVEMAN_BROWSE_CHROME" --version
       - run: go test -tags=integration ./...
-        env:
-          CAVEMAN_BROWSE_CHROME: ${{ steps.chrome.outputs.chrome-path }}
