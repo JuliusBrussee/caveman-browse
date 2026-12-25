@@ -291,32 +291,24 @@ func finalizeSnapshotPayload(payload snapshotPayload) (snapshotPayload, string) 
 // failing open to the whole page beats returning an empty one.
 func keepInteractive(view string) string {
 	lines := strings.Split(view, "\n")
-	keep := make([]bool, len(lines))
-	found := false
-	for i, line := range lines {
+	// In reverse tree order, the next line one level up is the parent.
+	// Siblings share that parent, so even a wide list needs only one pass.
+	// Pack kept lines into the already scanned suffix to preserve their order.
+	start, parentIndent := len(lines), -1
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := lines[i]
 		indent := axIndent(line)
-		if !strings.HasPrefix(line[indent:], "[") {
+		if indent != parentIndent && !strings.HasPrefix(line[indent:], "[") {
 			continue
 		}
-		keep[i] = true
-		found = true
-		for j, want := i-1, indent-2; j >= 0 && want >= 0; j-- {
-			if axIndent(lines[j]) == want {
-				keep[j] = true
-				want -= 2
-			}
-		}
+		start--
+		lines[start] = line
+		parentIndent = indent - 2
 	}
-	if !found {
+	if start == len(lines) {
 		return view
 	}
-	out := make([]string, 0, len(lines))
-	for i, line := range lines {
-		if keep[i] {
-			out = append(out, line)
-		}
-	}
-	return strings.Join(out, "\n")
+	return strings.Join(lines[start:], "\n")
 }
 
 // axIndent counts the two-space-per-depth indent renderAXRecords writes.
