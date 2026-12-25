@@ -381,6 +381,46 @@ func TestKeepInteractiveFailsOpenOnTextOnlyPage(t *testing.T) {
 	}
 }
 
+// An earlier branch can have its own controls while a later branch is still
+// waiting for a shared ancestor. Keep that ancestor once, in source order.
+func TestKeepInteractiveSiblingBranches(t *testing.T) {
+	view := strings.Join([]string{
+		"page", "  main", "    heading", "    group A",
+		"      [u1] button", "      text", "      [u2] button",
+		"    group B", "      text", "    [u3] link",
+		"      group C", "        [u4] button", "  footer",
+		"    text", "    [u5] link", "  text",
+	}, "\n")
+	want := strings.Join([]string{
+		"page", "  main", "    group A",
+		"      [u1] button", "      [u2] button", "    [u3] link",
+		"      group C", "        [u4] button", "  footer", "    [u5] link",
+	}, "\n")
+	if got := keepInteractive(view); got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func BenchmarkKeepInteractiveWide(b *testing.B) {
+	for _, size := range []int{2000, 8000, 32000} {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			var page strings.Builder
+			page.WriteString("page\n  main")
+			for i := range size {
+				page.WriteString("\n    [u" + strconv.Itoa(i) + "] button")
+			}
+			view := page.String()
+			b.SetBytes(int64(len(view)))
+			b.ReportAllocs()
+			for b.Loop() {
+				if keepInteractive(view) != view {
+					b.Fatal("wide snapshot lost controls or ancestors")
+				}
+			}
+		})
+	}
+}
+
 func TestSnapshotRejectsDangerousURLsAndUnboundedWaitWithoutDriving(t *testing.T) {
 	s, driver := testSession(t)
 	s.LoadTargets(map[string]Target{"prior": {BackendDOMNodeID: 7}})
